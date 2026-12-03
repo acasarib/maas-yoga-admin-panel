@@ -5,6 +5,17 @@ import Specification from "../models/Specification.js";
 import { courseTask } from "../db/index.js";
 import logger from "../utils/logger.js";
 
+/**
+ * Normaliza el query param `archived` a tri-estado. Cualquier valor que no sea exactamente
+ * "true" o "false" cae en `undefined` = sin filtro, que es el comportamiento histórico del
+ * endpoint (expuesto por API key a integraciones externas).
+ */
+const parseArchivedFilter = (archived) => {
+  if (archived === "true") return true;
+  if (archived === "false") return false;
+  return undefined;
+};
+
 export default {
   /**
    * /courses [POST]
@@ -70,9 +81,50 @@ export default {
    */
   getAll: async (req, res, next) => {
     try {
-      const { title, page, size } = req.query;
-      const courses = await courseService.getAll(title, page, size);
+      const { title, page, size, archived } = req.query;
+      const courses = await courseService.getAll(title, page, size, parseArchivedFilter(archived));
       res.status(StatusCodes.OK).json(courses);
+    } catch (e) {
+      next(e);
+    }
+  },
+
+  /**
+   * /courses/archivable [GET]
+   * @returns HttpStatus ok y los cursos candidatos a archivar (ya finalizados)
+   */
+  getArchivable: async (req, res, next) => {
+    try {
+      const courses = await courseService.getArchivableCourses();
+      res.status(StatusCodes.OK).json(courses);
+    } catch (e) {
+      next(e);
+    }
+  },
+
+  /**
+   * /courses/archive [PUT]
+   * @param courseIds lista explícita de ids confirmada en la UI
+   * @returns HttpStatus ok y los ids archivados
+   */
+  archive: async (req, res, next) => {
+    try {
+      const archivedIds = await courseService.archiveCourses(req.body.courseIds);
+      res.status(StatusCodes.OK).json({ archivedIds });
+    } catch (e) {
+      next(e);
+    }
+  },
+
+  /**
+   * /courses/unarchive [PUT]
+   * @param courseIds lista explícita de ids confirmada en la UI
+   * @returns HttpStatus ok y los ids desarchivados
+   */
+  unarchive: async (req, res, next) => {
+    try {
+      const unarchivedIds = await courseService.unarchiveCourses(req.body.courseIds);
+      res.status(StatusCodes.OK).json({ unarchivedIds });
     } catch (e) {
       next(e);
     }

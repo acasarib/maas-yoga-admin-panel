@@ -44,11 +44,19 @@ export default {
                 })
         });
     },
-    getCourses(page, size, title) {
+    /**
+     * @param archived tri-estado: true = solo archivados, false = solo activos,
+     *   undefined = todos. Omitirlo preserva el comportamiento histórico del endpoint —
+     *   los selectores de curso lo omiten a propósito, para que un pago atrasado de un
+     *   curso archivado se pueda seguir cargando (ver docs/feature-archivar-cursos.md).
+     */
+    getCourses(page, size, title, archived = undefined) {
         return new Promise((resolve, reject) => {
             let url = `api/v1/courses?page=${page}&size=${size}`;
             if (title != undefined)
                 url = url + `&title=${title}`;
+            if (archived !== undefined)
+                url = url + `&archived=${archived}`;
             const baseUrl = process.env.REACT_APP_BACKEND_HOST;
             axios
                 .get(baseUrl + url, {})
@@ -57,6 +65,45 @@ export default {
                 })
                 .catch((error) => {
                     reject(error.data)
+                })
+        });
+    },
+    getArchivableCourses() {
+        return new Promise((resolve, reject) => {
+            const baseUrl = process.env.REACT_APP_BACKEND_HOST;
+            axios
+                .get(baseUrl + 'api/v1/courses/archivable', {})
+                .then((response) => {
+                    resolve(response.data);
+                })
+                .catch((error) => {
+                    reject(error.data)
+                })
+        });
+    },
+    archiveCourses(courseIds) {
+        return new Promise((resolve, reject) => {
+            const baseUrl = process.env.REACT_APP_BACKEND_HOST;
+            axios
+                .put(baseUrl + 'api/v1/courses/archive', { courseIds }, {})
+                .then((response) => {
+                    resolve(response.data);
+                })
+                .catch((error) => {
+                    reject(error)
+                })
+        });
+    },
+    unarchiveCourses(courseIds) {
+        return new Promise((resolve, reject) => {
+            const baseUrl = process.env.REACT_APP_BACKEND_HOST;
+            axios
+                .put(baseUrl + 'api/v1/courses/unarchive', { courseIds }, {})
+                .then((response) => {
+                    resolve(response.data);
+                })
+                .catch((error) => {
+                    reject(error)
                 })
         });
     },

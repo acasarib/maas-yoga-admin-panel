@@ -63,6 +63,12 @@ router.post("/tasks/copy", verifyToken, blockAuditors, controller.copyTasksFromC
 router.put("/tasks/:id", verifyToken, blockAuditors, controller.editCourseTask);
 router.delete("/tasks/:id", verifyToken, blockAuditors, controller.deleteCourseTask);
 
+// Archivado de cursos. IMPORTANTE: estas rutas van declaradas ANTES de "/:id" — si no,
+// Express matchea "/:id" con "archivable"/"archive" y nunca llegan acá.
+router.get("/archivable", verifyToken, controller.getArchivable);
+router.put("/archive", verifyToken, blockAuditors, controller.archive);
+router.put("/unarchive", verifyToken, blockAuditors, controller.unarchive);
+
 /**
  * @swagger
  * /api/v1/courses/{id}:

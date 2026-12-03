@@ -170,15 +170,35 @@ export const getById = async (id) => {
   return c;
 };
 
-export const getAll = async (title, page = 1, size = 10) => {
+/**
+ * @param {Boolean|undefined} archived filtro de archivado, tri-estado:
+ *   `false` → solo activos | `true` → solo archivados | `undefined` → todos.
+ *   El default (undefined) preserva el comportamiento histórico del endpoint, que está
+ *   expuesto por API key a integraciones externas (ver docs/feature-archivar-cursos.md).
+ */
+export const getAll = async (title, page = 1, size = 10, archived = undefined) => {
   const findAllParams = { include: [
     student,
   ],
   distinct: true,
+  // Sin ORDER BY explícito el orden que devuelve Postgres es indefinido (en la práctica,
+  // por inserción = los más viejos primero). Las camadas en uso son las más recientes.
+  order: [["startAt", "DESC"]],
   };
+  // Se combinan con Op.and explícito porque el filtro de título es un `sequelize.where()`
+  // crudo: mezclarlo con condiciones normales en un mismo objeto plano es ambiguo.
+  const conditions = [];
   if (title != undefined) {
     title = title.toLowerCase();
-    findAllParams.where = { title: sequelize.where(sequelize.fn("LOWER", sequelize.col("course.title")), "LIKE", "%" + title + "%") };
+    conditions.push(sequelize.where(sequelize.fn("LOWER", sequelize.col("course.title")), "LIKE", "%" + title + "%"));
+  }
+  if (archived === true) {
+    conditions.push({ archivedAt: { [Op.ne]: null } });
+  } else if (archived === false) {
+    conditions.push({ archivedAt: { [Op.is]: null } });
+  }
+  if (conditions.length > 0) {
+    findAllParams.where = { [Op.and]: conditions };
   }
   findAllParams.limit = size;
   findAllParams.offset = (page - 1) * size;
@@ -198,6 +218,59 @@ export const getAll = async (title, page = 1, size = 10) => {
     currentPage: page,
     data: courses,
   };
+};
+
+/**
+ * Cursos candidatos a archivar: los que ya terminaron y todavía no están archivados.
+ *
+ * El criterio NO es el año de inicio: las camadas de agosto se cursan de agosto a agosto, así
+ * que agrupar por año calendario archivaría camadas todavía en curso. Lo que determina "ya no
+ * se usa" es que el curso haya terminado.
+ *
+ * Se excluyen los cursos circulares por dos vías (`isCircular` y `endAt` no nulo) porque no
+ * tienen fecha de fin real: el frontend manda `endAt: null`, pero el modelo tiene
+ * CURRENT_TIMESTAMP como default, así que un circular viejo podría tener una fecha pasada
+ * cargada y colarse entre los candidatos.
+ */
+export const getArchivableCourses = async () => {
+  return course.findAll({
+    where: {
+      archivedAt: { [Op.is]: null },
+      isCircular: false,
+      endAt: { [Op.ne]: null, [Op.lt]: new Date() },
+    },
+    order: [["startAt", "DESC"]],
+  });
+};
+
+const parseCourseIds = (courseIds) => {
+  const ids = (Array.isArray(courseIds) ? courseIds : [])
+    .map(id => parseInt(id))
+    .filter(id => Number.isInteger(id));
+  if (ids.length === 0) {
+    throw ({ statusCode: StatusCodes.BAD_REQUEST, message: "Se necesita al menos un id de curso válido" });
+  }
+  return ids;
+};
+
+/**
+ * Archiva/desarchiva cursos por lista explícita de ids (la que el usuario confirmó en la UI),
+ * nunca por criterio, para que el backend no decida por su cuenta qué archivar.
+ *
+ * Deliberadamente NO se reutiliza `editById`: esa función borra y recrea todos los períodos de
+ * profesor del curso cuando el payload trae `professors`
+ * (ver docs/deuda-tecnica-periodos-profesor-curso.md).
+ */
+export const archiveCourses = async (courseIds) => {
+  const ids = parseCourseIds(courseIds);
+  await course.update({ archivedAt: new Date() }, { where: { id: ids } });
+  return ids;
+};
+
+export const unarchiveCourses = async (courseIds) => {
+  const ids = parseCourseIds(courseIds);
+  await course.update({ archivedAt: null }, { where: { id: ids } });
+  return ids;
 };
 
 export const setStudentsToCourse = async (students, courseId) => {

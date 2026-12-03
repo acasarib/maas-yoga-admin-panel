@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useContext, useMemo } from "react";
+import React, { useState, useEffect, useContext, useMemo, useRef } from "react";
+import { Tabs, Tab, Box } from '@mui/material';
 import Modal from "../components/modal";
 import PaidIcon from '@mui/icons-material/Paid';
 import "react-datepicker/dist/react-datepicker.css";
@@ -28,6 +29,13 @@ import Loader from "../components/spinner/loader";
 import DeleteButton from "../components/button/deleteButton";
 import EditButton from "../components/button/editButton";
 import AddTaskButton from "../components/button/addTaskButton";
+import ArchiveButton from "../components/button/archiveButton";
+import ArchivarCursosModal from "../components/modal/archivarCursosModal";
+
+// Índices de las pestañas del listado. "Todos" se descartó a propósito: reintroduce la duda
+// de "en qué pestaña estaba lo que busco" (ver docs/feature-archivar-cursos.md).
+const TAB_ACTIVOS = 0;
+const TAB_ARCHIVADOS = 1;
 
 export default function Courses(props) {
     const { deleteCourse, changeTaskStatus, changeAlertStatusAndMessage, getStudentsByCourse, isAuditor } = useContext(Context);
@@ -56,6 +64,14 @@ export default function Courses(props) {
     const [searchByTitle, setSearchByTitle] = useState();
     const createUpdateCourseModal = useModal()
     const [searchTimeout, setSearchTimeout] = useState(null);
+    const [currentTab, setCurrentTab] = useState(TAB_ACTIVOS);
+    // Cantidad de cursos archivados que coinciden con la búsqueda actual, para la pista
+    // cruzada cuando se busca en "Activos" y no hay resultados.
+    const [archivedMatches, setArchivedMatches] = useState(0);
+    const archivarCursosModal = useModal()
+    // La definición de columnas está memoizada, así que su closure queda congelada. Este ref
+    // le da acceso al fetchCourses del render actual (con la página y la búsqueda vigentes).
+    const fetchCoursesRef = useRef(null);
     
 
     const setDisplay = (value) => {
@@ -206,7 +222,7 @@ export default function Courses(props) {
         },
         {
             name: 'Acciones',
-            cell: row => isAuditor() ? null : (<div className="flex flex-nowrap"><AddTaskButton onClick={() => openAddTaskmodal(row.id, row.title)}/><DeleteButton onClick={() => openDeleteModal(row)}/><EditButton onClick={() => openEditModal(row)} /></div>),
+            cell: row => isAuditor() ? null : (<div className="flex flex-nowrap"><AddTaskButton onClick={() => openAddTaskmodal(row.id, row.title)}/><DeleteButton onClick={() => openDeleteModal(row)}/><EditButton onClick={() => openEditModal(row)} /><ArchiveButton archived={row.archivedAt != null} onClick={() => handleToggleArchive(row)} /></div>),
             sortable: true,
         },
     ], []);
@@ -357,14 +373,58 @@ export default function Courses(props) {
         style.minWidth = '750px';
     }
 
-    const fetchCourses = async (page = currentPage, size = perPage, title = searchByTitle) => {
+    const fetchCourses = async (page = currentPage, size = perPage, title = searchByTitle, tab = currentTab) => {
         isLoading.enable()
-        const data = await coursesService.getCourses(page, size, title);        
+        const data = await coursesService.getCourses(page, size, title, tab === TAB_ARCHIVADOS);
         isLoading.disable()
         setPageableCourses(data.data);
-        setTotalRows(data.totalItems);        
+        setTotalRows(data.totalItems);
+
+        // Si se buscó en "Activos" y no hubo resultados, avisar si hay coincidencias entre los
+        // archivados: la búsqueda es por pestaña, así que sin esta pista quedaría un callejón
+        // sin salida.
+        if (tab === TAB_ACTIVOS && title && data.data.length === 0) {
+            try {
+                const archivedData = await coursesService.getCourses(1, 1, title, true);
+                setArchivedMatches(archivedData.totalItems);
+            } catch {
+                setArchivedMatches(0);
+            }
+        } else {
+            setArchivedMatches(0);
+        }
     }
-    
+
+    fetchCoursesRef.current = fetchCourses;
+
+    const handleToggleArchive = async (course) => {
+        if (isAuditor()) {
+            changeAlertStatusAndMessage(true, 'warning', 'Los auditores no pueden archivar cursos');
+            return;
+        }
+        const isArchived = course.archivedAt != null;
+        try {
+            if (isArchived) {
+                await coursesService.unarchiveCourses([course.id]);
+            } else {
+                await coursesService.archiveCourses([course.id]);
+            }
+            changeAlertStatusAndMessage(true, 'success', isArchived ? 'Curso desarchivado.' : 'Curso archivado.');
+            await fetchCoursesRef.current();
+        } catch (error) {
+            changeAlertStatusAndMessage(true, 'error', isArchived
+                ? 'El curso no pudo ser desarchivado... Por favor inténtelo nuevamente.'
+                : 'El curso no pudo ser archivado... Por favor inténtelo nuevamente.');
+        }
+    }
+
+    const handleChangeTab = (newTab) => {
+        setCurrentTab(newTab);
+        setCurrentPage(1);
+        setArchivedMatches(0);
+        fetchCourses(1, perPage, searchByTitle, newTab);
+    }
+
 
     const handlePerRowsChange = async (newPerPage, page) => {
         fetchCourses(page, newPerPage);
@@ -403,6 +463,13 @@ export default function Courses(props) {
     return (
         <>
             <Container title="Cursos">
+                <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 3 }}>
+                    <Tabs value={currentTab} onChange={(e, newValue) => handleChangeTab(newValue)}>
+                        <Tab label="Activos" />
+                        <Tab label="Archivados" />
+                    </Tabs>
+                </Box>
+
                 <Table
                     resetTable={resetTable}
                     handleCustomSearchValue={handleOnSearch}
@@ -411,7 +478,9 @@ export default function Courses(props) {
                     paginationServer={searchByTitle == undefined || searchByTitle == ""}
                     defaultTypeValue={defaultIdPayment !== undefined ? "Identificador" : undefined}
                     defaultSearchValue={defaultIdPayment}
-                    noDataComponent={<NoDataComponent Icon={LocalLibraryIcon} title="No hay cursos" subtitle="No se encontraron cursos registrados"/>}
+                    noDataComponent={currentTab === TAB_ARCHIVADOS
+                        ? <NoDataComponent Icon={LocalLibraryIcon} title="No hay cursos archivados" subtitle="Los cursos que archives van a aparecer acá"/>
+                        : <NoDataComponent Icon={LocalLibraryIcon} title="No hay cursos" subtitle="No se encontraron cursos registrados"/>}
                     progressPending={isLoading.value}
                     paginationTotalRows={totalRows}
                     onChangePage={handlePageChange}
@@ -419,9 +488,41 @@ export default function Courses(props) {
                     paginationDefaultPage={currentPage}
                     pagination paginationRowsPerPageOptions={[5, 10, 25, 50, 100]}
                 />
-                <div className="flex justify-end mt-6">
+
+                {archivedMatches > 0 && (
+                    <div className="mt-3 text-sm bg-gray-50 border border-gray-200 rounded p-3 flex items-center justify-between gap-3">
+                        <span className="text-gray-600">
+                            {archivedMatches === 1
+                                ? 'Hay 1 curso archivado que coincide con la búsqueda.'
+                                : `Hay ${archivedMatches} cursos archivados que coinciden con la búsqueda.`}
+                        </span>
+                        <button
+                            style={{ color: COLORS.primary[900] }}
+                            className="underline whitespace-nowrap"
+                            onClick={() => handleChangeTab(TAB_ARCHIVADOS)}
+                        >
+                            Ver archivados
+                        </button>
+                    </div>
+                )}
+
+                <div className="flex justify-end items-center mt-6 gap-3">
+                    {!isAuditor() && currentTab === TAB_ACTIVOS && (
+                        <button
+                            className="text-sm border border-gray-300 text-gray-600 rounded px-3 py-2 hover:bg-gray-50 transition-colors"
+                            onClick={archivarCursosModal.open}
+                        >
+                            Archivar cursos finalizados
+                        </button>
+                    )}
                     {!isAuditor() && <PlusButton onClick={() => {setCourseToEdit(null); createUpdateCourseModal.open()}} />}
                 </div>
+
+                <ArchivarCursosModal
+                    isOpen={archivarCursosModal.isOpen}
+                    onClose={archivarCursosModal.close}
+                    onSuccess={() => fetchCourses(1, perPage, searchByTitle, currentTab)}
+                />
 
                 <CreateUpdateCourseModal
                     onClose={createUpdateCourseModal.close}
